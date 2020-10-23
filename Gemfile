@@ -3,7 +3,7 @@ source 'https://rubygems.org'
 
 gemspec
 
-gem 'liquid', github: 'Shopify/liquid', ref: 'master'
+gem 'liquid', github: 'Shopify/liquid', ref: 'pz-freeze-block'
 
 group :test do
   gem 'rubocop', '~> 0.93.1', require: false

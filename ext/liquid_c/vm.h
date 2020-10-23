@@ -3,6 +3,7 @@
 
 #include <ruby.h>
 #include "block.h"
+#include "vm_assembler.h"
 
 void init_liquid_vm();
 void liquid_vm_render(block_body_t *block, VALUE context, VALUE output);

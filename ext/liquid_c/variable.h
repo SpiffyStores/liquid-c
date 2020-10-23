@@ -7,7 +7,8 @@
 typedef struct variable_parse_args {
     const char *markup;
     const char *markup_end;
-    block_body_t *body;
+    VALUE body_obj;
+    vm_assembler_t *code;
     VALUE parse_context;
     unsigned int line_number;
 } variable_parse_args_t;
