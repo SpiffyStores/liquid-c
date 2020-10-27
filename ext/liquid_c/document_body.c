@@ -19,7 +19,10 @@ static void document_body_free(void *ptr)
 
 static size_t document_body_memsize(const void *ptr)
 {
-    return sizeof(document_body_t);
+    document_body_t *body;
+    DocumentBody_Get_Struct(self, body);
+
+    return sizeof(document_body_t) + c_buffer_size(body->buffer);
 }
 
 const rb_data_type_t document_body_data_type = {

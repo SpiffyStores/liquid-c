@@ -96,7 +96,7 @@ static size_t block_body_memsize(const void *ptr)
     if (!ptr) return 0;
     if (body->compiled) {
         block_body_header_t *body_header = block_body_header_ptr(body);
-        return sizeof(block_body_t) + body_header->instructions_bytes;
+        return sizeof(block_body_t);
     } else {
         return sizeof(block_body_t) + vm_assembler_alloc_memsize(&body->as.intermediate.code);
     }
