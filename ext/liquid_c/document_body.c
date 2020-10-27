@@ -60,10 +60,10 @@ void document_body_write_block_body(VALUE self, bool blank, int render_score, vm
     assert(c_buffer_size(&code->constants) % sizeof(VALUE *) == 0);
 
     block_body_header_t buf_block_body = {
-        .instructions_offset = sizeof(block_body_header_t),
-        .instructions_bytes = c_buffer_size(&code->instructions),
-        .constants_offset = RARRAY_LEN(body->constants),
-        .constants_len = c_buffer_size(&code->constants) / sizeof(VALUE *),
+        .instructions_offset = (uint32_t)sizeof(block_body_header_t),
+        .instructions_bytes = (uint32_t)c_buffer_size(&code->instructions),
+        .constants_offset = (uint32_t)RARRAY_LEN(body->constants),
+        .constants_len = (uint32_t)c_buffer_size(&code->constants) / sizeof(VALUE *),
         .blank = blank,
         .render_score = render_score,
         .max_stack_size = code->max_stack_size

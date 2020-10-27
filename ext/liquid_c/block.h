@@ -2,10 +2,10 @@
 #define LIQUID_BLOCK_H
 
 typedef struct block_body_header {
-    size_t instructions_offset;
-    size_t instructions_bytes;
-    size_t constants_offset;
-    size_t constants_len;
+    uint32_t instructions_offset;
+    uint32_t instructions_bytes;
+    uint32_t constants_offset;
+    uint32_t constants_len;
     bool blank;
     int render_score;
     size_t max_stack_size;
