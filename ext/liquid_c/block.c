@@ -7,6 +7,7 @@
 #include "variable.h"
 #include "context.h"
 #include "document_body.h"
+#include "parse_context.h"
 #include "vm_assembler.h"
 #include <stdio.h>
 
@@ -95,7 +96,6 @@ static size_t block_body_memsize(const void *ptr)
     const block_body_t *body = ptr;
     if (!ptr) return 0;
     if (body->compiled) {
-        block_body_header_t *body_header = block_body_header_ptr(body);
         return sizeof(block_body_t);
     } else {
         return sizeof(block_body_t) + vm_assembler_alloc_memsize(&body->as.intermediate.code);
@@ -132,7 +132,7 @@ static VALUE block_body_initialize(VALUE self, VALUE parse_context)
     BlockBody_Get_Struct(self, body);
 
     body->as.intermediate.parse_context = parse_context;
-    body->as.intermediate.root = context_init_document_body(parse_context);
+    body->as.intermediate.root = parse_context_init_document_body(parse_context);
 
     return Qnil;
 }
@@ -328,7 +328,7 @@ static VALUE block_body_freeze(VALUE self)
     if (body->compiled) return Qnil;
 
     VALUE parse_context = body->as.intermediate.parse_context;
-    VALUE document_body = context_get_document_body(parse_context);
+    VALUE document_body = parse_context_get_document_body(parse_context);
 
     bool root = body->as.intermediate.root;
 
@@ -345,7 +345,7 @@ static VALUE block_body_freeze(VALUE self)
     body->compiled = true;
 
     if (root) {
-        context_remove_document_body(parse_context);
+        parse_context_remove_document_body(parse_context);
     }
 
     return Qnil;

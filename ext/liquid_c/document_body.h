@@ -3,6 +3,7 @@
 
 #include "c_buffer.h"
 #include "block.h"
+#include "vm_assembler.h"
 
 void init_liquid_document_body();
 VALUE document_body_new_instance();
