@@ -44,10 +44,10 @@ typedef struct block_body {
             c_buffer_t *buffer;
             size_t offset;
             VALUE constants;
+            VALUE nodelist;
         } compiled;
         struct {
             VALUE parse_context;
-            VALUE source;
             bool blank;
             bool root;
             int render_score;
@@ -75,9 +75,9 @@ static void block_body_mark(void *ptr)
     if (body->compiled) {
         rb_gc_mark(body->as.compiled.document_body_obj);
         rb_gc_mark(body->as.compiled.constants);
+        rb_gc_mark(body->as.compiled.nodelist);
     } else {
         rb_gc_mark(body->as.intermediate.parse_context);
-        rb_gc_mark(body->as.intermediate.source);
         vm_assembler_gc_mark(&body->as.intermediate.code);
     }
 }
@@ -119,7 +119,6 @@ static VALUE block_body_allocate(VALUE klass)
     vm_assembler_add_leave(&body->as.intermediate.code);
     body->compiled = false;
     body->obj = obj;
-    body->as.intermediate.source = Qnil;
     body->as.intermediate.blank = true;
     body->as.intermediate.root = false;
     body->as.intermediate.render_score = 0;
@@ -306,10 +305,8 @@ static VALUE block_body_parse(VALUE self, VALUE tokenizer_obj, VALUE parse_conte
     BlockBody_Get_Struct(self, body);
 
     ensure_intermediate_not_parsing(body);
-    if (body->as.intermediate.source == Qnil) {
-        body->as.intermediate.source = parse_context.tokenizer->source;
-    } else if (body->as.intermediate.source != parse_context.tokenizer->source) {
-        rb_raise(rb_eArgError, "Liquid::C::BlockBody#parse must be passed the same tokenizer when called multiple times");
+    if (body->as.intermediate.parse_context != parse_context_obj) {
+        rb_raise(rb_eArgError, "Liquid::C::BlockBody#parse called with different parse context");
     }
     vm_assembler_remove_leave(&body->as.intermediate.code); // to extend block
 
@@ -342,6 +339,7 @@ static VALUE block_body_freeze(VALUE self)
     body->as.compiled.offset = offset;
     body->as.compiled.constants = constants;
     body->as.compiled.document_body_obj = document_body;
+    body->as.compiled.nodelist = Qundef;
     body->compiled = true;
 
     if (root) {
@@ -425,10 +423,10 @@ static VALUE block_body_nodelist(VALUE self)
 
     memoize_variable_placeholder();
 
-    if (body->nodelist != Qundef)
-        return body->nodelist;
+    if (body->as.compiled.nodelist != Qundef)
+        return body->as.compiled.nodelist;
 
-    VALUE nodelist = rb_ary_new_capa(body->render_score);
+    VALUE nodelist = rb_ary_new_capa(body_header->render_score);
 
     const VALUE *const_ptr = block_body_constants_ptr(body_header, &body->as.compiled.constants);
     const uint8_t *ip = block_body_instructions_ptr(body_header);
@@ -467,7 +465,7 @@ static VALUE block_body_nodelist(VALUE self)
 loop_break:
 
     rb_ary_freeze(nodelist);
-    body->nodelist = nodelist;
+    body->as.compiled.nodelist = nodelist;
     return nodelist;
 }
 
