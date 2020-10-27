@@ -555,7 +555,7 @@ static VALUE vm_render_rescue(VALUE uncast_args, VALUE exception)
     return true;
 }
 
-void liquid_vm_render(block_body_t *body, const VALUE *const_ptr, VALUE context, VALUE output)
+void liquid_vm_render(block_body_header_t *body, const VALUE *const_ptr, VALUE context, VALUE output)
 {
     vm_t *vm = vm_from_context(context);
 

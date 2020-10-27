@@ -33,7 +33,7 @@ typedef struct parse_context {
     VALUE ruby_obj;
 } parse_context_t;
 
-typedef struct internal_block_body {
+typedef struct block_body {
     bool compiled;
     VALUE obj;
 
@@ -53,24 +53,24 @@ typedef struct internal_block_body {
             vm_assembler_t code;
         } intermediate;
     } as;
-} internal_block_body_t;
+} block_body_t;
 
-static void ensure_body_compiled(const internal_block_body_t *body)
+static void ensure_body_compiled(const block_body_t *body)
 {
     if (!body->compiled) {
         rb_raise(rb_eRuntimeError, "Liquid::C::BlockBody has not been compiled");
     }
 }
 
-static block_body_t *block_body_ptr(const internal_block_body_t *body)
+static block_body_header_t *block_body_header_ptr(const block_body_t *body)
 {
     ensure_body_compiled(body);
-    return ((block_body_t *)(body->as.compiled.buffer->data + body->as.compiled.offset));
+    return ((block_body_header_t *)(body->as.compiled.buffer->data + body->as.compiled.offset));
 }
 
 static void block_body_mark(void *ptr)
 {
-    internal_block_body_t *body = ptr;
+    block_body_t *body = ptr;
     if (body->compiled) {
         rb_gc_mark(body->as.compiled.document_body_obj);
         rb_gc_mark(body->as.compiled.constants);
@@ -83,7 +83,7 @@ static void block_body_mark(void *ptr)
 
 static void block_body_free(void *ptr)
 {
-    internal_block_body_t *body = ptr;
+    block_body_t *body = ptr;
     if (!body->compiled) {
         vm_assembler_free(&body->as.intermediate.code);
     }
@@ -92,13 +92,13 @@ static void block_body_free(void *ptr)
 
 static size_t block_body_memsize(const void *ptr)
 {
-    const internal_block_body_t *body = ptr;
+    const block_body_t *body = ptr;
     if (!ptr) return 0;
     if (body->compiled) {
-        block_body_t *block_body = block_body_ptr(body);
-        return sizeof(internal_block_body_t) + block_body->instructions_bytes;
+        block_body_header_t *body_header = block_body_header_ptr(body);
+        return sizeof(block_body_t) + body_header->instructions_bytes;
     } else {
-        return sizeof(internal_block_body_t) + vm_assembler_alloc_memsize(&body->as.intermediate.code);
+        return sizeof(block_body_t) + vm_assembler_alloc_memsize(&body->as.intermediate.code);
     }
 }
 
@@ -108,12 +108,12 @@ const rb_data_type_t block_body_data_type = {
     NULL, NULL, RUBY_TYPED_FREE_IMMEDIATELY
 };
 
-#define BlockBody_Get_Struct(obj, sval) TypedData_Get_Struct(obj, internal_block_body_t, &block_body_data_type, sval)
+#define BlockBody_Get_Struct(obj, sval) TypedData_Get_Struct(obj, block_body_t, &block_body_data_type, sval)
 
 static VALUE block_body_allocate(VALUE klass)
 {
-    internal_block_body_t *body;
-    VALUE obj = TypedData_Make_Struct(klass, internal_block_body_t, &block_body_data_type, body);
+    block_body_t *body;
+    VALUE obj = TypedData_Make_Struct(klass, block_body_t, &block_body_data_type, body);
 
     vm_assembler_init(&body->as.intermediate.code);
     vm_assembler_add_leave(&body->as.intermediate.code);
@@ -128,7 +128,7 @@ static VALUE block_body_allocate(VALUE klass)
 
 static VALUE block_body_initialize(VALUE self, VALUE parse_context)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
 
     body->as.intermediate.parse_context = parse_context;
@@ -142,7 +142,7 @@ static int is_id(int c)
     return rb_isalnum(c) || c == '_';
 }
 
-static tag_markup_t internal_block_body_parse(internal_block_body_t *body, parse_context_t *parse_context)
+static tag_markup_t internal_block_body_parse(block_body_t *body, parse_context_t *parse_context)
 {
     vm_assembler_t *code = &body->as.intermediate.code;
 
@@ -279,14 +279,14 @@ loop_break:
     return unknown_tag;
 }
 
-static void ensure_intermediate(internal_block_body_t *body)
+static void ensure_intermediate(block_body_t *body)
 {
     if (body->compiled) {
         rb_raise(rb_eRuntimeError, "Liquid::C::BlockBody is already compiled");
     }
 }
 
-static void ensure_intermediate_not_parsing(internal_block_body_t *body)
+static void ensure_intermediate_not_parsing(block_body_t *body)
 {
     ensure_intermediate(body);
 
@@ -302,7 +302,7 @@ static VALUE block_body_parse(VALUE self, VALUE tokenizer_obj, VALUE parse_conte
         .ruby_obj = parse_context_obj,
     };
     Tokenizer_Get_Struct(tokenizer_obj, parse_context.tokenizer);
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
 
     ensure_intermediate_not_parsing(body);
@@ -322,7 +322,7 @@ static VALUE block_body_parse(VALUE self, VALUE tokenizer_obj, VALUE parse_conte
 
 static VALUE block_body_freeze(VALUE self)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
 
     if (body->compiled) return Qnil;
@@ -356,29 +356,29 @@ static VALUE block_body_render_to_output_buffer(VALUE self, VALUE context, VALUE
     Check_Type(output, T_STRING);
     check_utf8_encoding(output, "output");
 
-    internal_block_body_t *internal_body;
-    BlockBody_Get_Struct(self, internal_body);
-    block_body_t *body = block_body_ptr(internal_body);
+    block_body_t *body;
+    BlockBody_Get_Struct(self, body);
+    block_body_header_t *body_header = block_body_header_ptr(body);
 
-    liquid_vm_render(body, RARRAY_PTR(internal_body->as.compiled.constants), context, output);
+    liquid_vm_render(body_header, RARRAY_PTR(body->as.compiled.constants), context, output);
     return output;
 }
 
 static VALUE block_body_blank_p(VALUE self)
 {
-    internal_block_body_t *internal_body;
-    BlockBody_Get_Struct(self, internal_body);
-    if (internal_body->compiled) {
-        block_body_t *body = block_body_ptr(internal_body);
-        return body->blank ? Qtrue : Qfalse;
+    block_body_t *body;
+    BlockBody_Get_Struct(self, body);
+    if (body->compiled) {
+        block_body_header_t *body_header = block_body_header_ptr(body);
+        return body_header->blank ? Qtrue : Qfalse;
     } else {
-        return internal_body->as.intermediate.blank ? Qtrue : Qfalse;
+        return body->as.intermediate.blank ? Qtrue : Qfalse;
     }
 }
 
 static VALUE block_body_remove_blank_strings(VALUE self)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
 
     ensure_intermediate_not_parsing(body);
@@ -419,9 +419,9 @@ static void memoize_variable_placeholder()
 // Deprecated: avoid using this for the love of performance
 static VALUE block_body_nodelist(VALUE self)
 {
-    internal_block_body_t *internal_body;
-    BlockBody_Get_Struct(self, internal_body);
-    block_body_t *body = block_body_ptr(internal_body);
+    block_body_t *body;
+    BlockBody_Get_Struct(self, body);
+    block_body_header_t *body_header = block_body_header_ptr(body);
 
     memoize_variable_placeholder();
 
@@ -430,8 +430,8 @@ static VALUE block_body_nodelist(VALUE self)
 
     VALUE nodelist = rb_ary_new_capa(body->render_score);
 
-    const VALUE *const_ptr = block_body_constants_ptr(body, &internal_body->as.compiled.constants);
-    const uint8_t *ip = block_body_instructions_ptr(body);
+    const VALUE *const_ptr = block_body_constants_ptr(body_header, &body->as.compiled.constants);
+    const uint8_t *ip = block_body_instructions_ptr(body_header);
     while (true) {
         switch (*ip) {
             case OP_LEAVE:
@@ -473,7 +473,7 @@ loop_break:
 
 static VALUE block_body_add_evaluate_expression(VALUE self, VALUE expression)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
     ensure_intermediate(body);
     vm_assembler_add_evaluate_expression_from_ruby(&body->as.intermediate.code, self, expression);
@@ -482,7 +482,7 @@ static VALUE block_body_add_evaluate_expression(VALUE self, VALUE expression)
 
 static VALUE block_body_add_find_variable(VALUE self, VALUE expression)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
     ensure_intermediate(body);
     vm_assembler_add_find_variable_from_ruby(&body->as.intermediate.code, self, expression);
@@ -491,7 +491,7 @@ static VALUE block_body_add_find_variable(VALUE self, VALUE expression)
 
 static VALUE block_body_add_lookup_command(VALUE self, VALUE name)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
     ensure_intermediate(body);
     vm_assembler_add_lookup_command_from_ruby(&body->as.intermediate.code, name);
@@ -500,7 +500,7 @@ static VALUE block_body_add_lookup_command(VALUE self, VALUE name)
 
 static VALUE block_body_add_lookup_key(VALUE self, VALUE expression)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
     ensure_intermediate(body);
     vm_assembler_add_lookup_key_from_ruby(&body->as.intermediate.code, self, expression);
@@ -509,7 +509,7 @@ static VALUE block_body_add_lookup_key(VALUE self, VALUE expression)
 
 static VALUE block_body_add_new_int_range(VALUE self)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
     ensure_intermediate(body);
     vm_assembler_add_new_int_range_from_ruby(&body->as.intermediate.code);
@@ -518,7 +518,7 @@ static VALUE block_body_add_new_int_range(VALUE self)
 
 static VALUE block_body_add_hash_new(VALUE self, VALUE hash_size)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
     ensure_intermediate(body);
     vm_assembler_add_hash_new_from_ruby(&body->as.intermediate.code, hash_size);
@@ -527,7 +527,7 @@ static VALUE block_body_add_hash_new(VALUE self, VALUE hash_size)
 
 static VALUE block_body_add_filter(VALUE self, VALUE filter_name, VALUE num_args)
 {
-    internal_block_body_t *body;
+    block_body_t *body;
     BlockBody_Get_Struct(self, body);
     ensure_intermediate(body);
     vm_assembler_add_filter_from_ruby(&body->as.intermediate.code, filter_name, num_args);

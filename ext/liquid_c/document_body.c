@@ -58,8 +58,8 @@ void document_body_write_block_body(VALUE self, bool blank, int render_score, vm
 
     assert(c_buffer_size(&code->constants) % sizeof(VALUE *) == 0);
 
-    block_body_t buf_block_body = {
-        .instructions_offset = sizeof(block_body_t),
+    block_body_header_t buf_block_body = {
+        .instructions_offset = sizeof(block_body_header_t),
         .instructions_bytes = c_buffer_size(&code->instructions),
         .constants_offset = RARRAY_LEN(body->constants),
         .constants_len = c_buffer_size(&code->constants) / sizeof(VALUE *),
@@ -68,7 +68,7 @@ void document_body_write_block_body(VALUE self, bool blank, int render_score, vm
         .max_stack_size = code->max_stack_size
     };
 
-    c_buffer_write(&body->buffer, &buf_block_body, sizeof(block_body_t));
+    c_buffer_write(&body->buffer, &buf_block_body, sizeof(block_body_header_t));
     c_buffer_concat(&body->buffer, &code->instructions);
 
     for (uint32_t i = 0; i < buf_block_body.constants_len; i++) {
