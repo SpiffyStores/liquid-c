@@ -6,6 +6,7 @@
 static VALUE cLiquidCDocumentBody;
 
 typedef struct document_body {
+    VALUE constants;
     c_buffer_t buffer;
 } document_body_t;
 
@@ -34,6 +35,7 @@ static VALUE document_body_allocate(VALUE klass)
     document_body_t *body;
 
     VALUE obj = TypedData_Make_Struct(klass, document_body_t, &document_body_data_type, body);
+    body->constants = rb_ary_new();
     body->buffer = c_buffer_init();
 
     return obj;
@@ -45,23 +47,22 @@ VALUE document_body_new_instance()
 }
 
 void document_body_write_block_body(VALUE self, bool blank, int render_score, vm_assembler_t *code,
-                                    c_buffer_t **buf, size_t *offset)
+                                    c_buffer_t **buf, size_t *offset, VALUE *constants)
 {
     document_body_t *body;
     DocumentBody_Get_Struct(self, body);
 
     *buf = &body->buffer;
     *offset = body->buffer.data_end - body->buffer.data;
+    *constants = body->constants;
 
-    size_t instructions_bytes = c_buffer_size(&code->instructions);
-    size_t constants_bytes = c_buffer_size(&code->constants);
-    assert(constants_bytes % sizeof(VALUE *) == 0);
+    assert(c_buffer_size(&code->constants) % sizeof(VALUE *) == 0);
 
     block_body_t buf_block_body = {
         .instructions_offset = sizeof(block_body_t),
-        .instructions_bytes = instructions_bytes,
-        .constants_offset = sizeof(block_body_t) + instructions_bytes,
-        .constants_bytes = constants_bytes,
+        .instructions_bytes = c_buffer_size(&code->instructions),
+        .constants_offset = RARRAY_LEN(body->constants),
+        .constants_len = c_buffer_size(&code->constants) / sizeof(VALUE *),
         .blank = blank,
         .render_score = render_score,
         .max_stack_size = code->max_stack_size
@@ -69,7 +70,11 @@ void document_body_write_block_body(VALUE self, bool blank, int render_score, vm
 
     c_buffer_write(&body->buffer, &buf_block_body, sizeof(block_body_t));
     c_buffer_concat(&body->buffer, &code->instructions);
-    c_buffer_concat(&body->buffer, &code->constants);
+
+    for (uint32_t i = 0; i < buf_block_body.constants_len; i++) {
+        VALUE obj = ((VALUE *)code->constants.data)[i];
+        rb_ary_push(body->constants, obj);
+    }
 }
 
 void init_liquid_document_body()

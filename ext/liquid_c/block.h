@@ -5,7 +5,7 @@ typedef struct block_body {
     size_t instructions_offset;
     size_t instructions_bytes;
     size_t constants_offset;
-    size_t constants_bytes;
+    size_t constants_len;
     bool blank;
     int render_score;
     size_t max_stack_size;
@@ -13,9 +13,9 @@ typedef struct block_body {
 
 void init_liquid_block();
 
-static inline VALUE *block_body_constants_ptr(block_body_t *body)
+static inline const VALUE *block_body_constants_ptr(block_body_t *body, const VALUE *const_ptr)
 {
-    return (VALUE *)(((char *)body) + body->constants_offset);
+    return const_ptr + body->constants_offset;
 }
 
 static inline uint8_t *block_body_instructions_ptr(block_body_t *body)

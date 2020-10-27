@@ -219,7 +219,7 @@ static VALUE vm_invoke_filter(vm_t *vm, VALUE filter_name, int num_args, VALUE *
 typedef struct vm_render_until_error_args {
     vm_t *vm;
     const uint8_t *ip; // use for initial address and to save an address for rescuing
-    const size_t *const_ptr;
+    const VALUE *const_ptr;
     VALUE context;
 
     /* rendering fields */
@@ -267,7 +267,7 @@ static void hash_bulk_insert(long argc, const VALUE *argv, VALUE hash)
 static VALUE vm_render_until_error(VALUE uncast_args)
 {
     vm_render_until_error_args_t *args = (void *)uncast_args;
-    const size_t *const_ptr = args->const_ptr;
+    const VALUE *const_ptr = args->const_ptr;
     const uint8_t *ip = args->ip;
     vm_t *vm = args->vm;
     VALUE output = args->output;
@@ -279,7 +279,7 @@ static VALUE vm_render_until_error(VALUE uncast_args)
                 return false;
 
             case OP_PUSH_CONST:
-                vm_stack_push(vm, (VALUE)*const_ptr++);
+                vm_stack_push(vm, *const_ptr++);
                 break;
             case OP_PUSH_NIL:
                 vm_stack_push(vm, Qnil);
@@ -304,7 +304,7 @@ static VALUE vm_render_until_error(VALUE uncast_args)
                 break;
             }
             case OP_FIND_STATIC_VAR:
-                vm_stack_push(vm, (VALUE)*const_ptr++);
+                vm_stack_push(vm, *const_ptr++);
                 /* fallthrough */
             case OP_FIND_VAR:
             {
@@ -315,7 +315,7 @@ static VALUE vm_render_until_error(VALUE uncast_args)
             }
             case OP_LOOKUP_CONST_KEY:
             case OP_LOOKUP_COMMAND:
-                vm_stack_push(vm, (VALUE)*const_ptr++);
+                vm_stack_push(vm, *const_ptr++);
                 /* fallthrough */
             case OP_LOOKUP_KEY:
             {
@@ -347,7 +347,7 @@ static VALUE vm_render_until_error(VALUE uncast_args)
             }
             case OP_FILTER:
             {
-                VALUE filter_name = (VALUE)*const_ptr++;
+                VALUE filter_name = *const_ptr++;
                 uint8_t num_args = *ip++; // includes input argument
                 VALUE *args_ptr = vm_stack_pop_n_use_in_place(vm, num_args);
                 VALUE result = vm_invoke_filter(vm, filter_name, num_args, args_ptr);
@@ -390,7 +390,7 @@ static VALUE vm_render_until_error(VALUE uncast_args)
             }
 
             case OP_WRITE_NODE:
-                rb_funcall(cLiquidBlockBody, id_render_node, 3, args->context, output, (VALUE)*const_ptr++);
+                rb_funcall(cLiquidBlockBody, id_render_node, 3, args->context, output, *const_ptr++);
                 if (RARRAY_LEN(vm->interrupts)) {
                     return false;
                 }
@@ -555,7 +555,7 @@ static VALUE vm_render_rescue(VALUE uncast_args, VALUE exception)
     return true;
 }
 
-void liquid_vm_render(block_body_t *body, VALUE context, VALUE output)
+void liquid_vm_render(block_body_t *body, const VALUE *const_ptr, VALUE context, VALUE output)
 {
     vm_t *vm = vm_from_context(context);
 
@@ -564,7 +564,7 @@ void liquid_vm_render(block_body_t *body, VALUE context, VALUE output)
 
     vm_render_until_error_args_t render_args = {
         .vm = vm,
-        .const_ptr = block_body_constants_ptr(body),
+        .const_ptr = block_body_constants_ptr(body, const_ptr),
         .ip = block_body_instructions_ptr(body),
         .context = context,
         .output = output,

@@ -134,7 +134,7 @@ VALUE context_filtering_p(VALUE self)
 
 bool context_init_document_body(VALUE self)
 {
-    if (rb_ivar_defined(self, id_ivar_document_body) == Qfalse) {
+    if (!RTEST(rb_ivar_defined(self, id_ivar_document_body))) {
         VALUE document_body = document_body_new_instance();
         rb_ivar_set(self, id_ivar_document_body, document_body);
         return true;

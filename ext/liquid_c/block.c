@@ -42,8 +42,10 @@ typedef struct internal_block_body {
             VALUE document_body_obj;
             c_buffer_t *buffer;
             size_t offset;
+            VALUE constants;
         } compiled;
         struct {
+            VALUE parse_context;
             VALUE source;
             bool blank;
             bool root;
@@ -53,8 +55,16 @@ typedef struct internal_block_body {
     } as;
 } internal_block_body_t;
 
+static void ensure_body_compiled(const internal_block_body_t *body)
+{
+    if (!body->compiled) {
+        rb_raise(rb_eRuntimeError, "Liquid::C::BlockBody has not been compiled");
+    }
+}
+
 static block_body_t *block_body_ptr(const internal_block_body_t *body)
 {
+    ensure_body_compiled(body);
     return ((block_body_t *)(body->as.compiled.buffer->data + body->as.compiled.offset));
 }
 
@@ -63,14 +73,9 @@ static void block_body_mark(void *ptr)
     internal_block_body_t *body = ptr;
     if (body->compiled) {
         rb_gc_mark(body->as.compiled.document_body_obj);
-        block_body_t *block_body = block_body_ptr(body);
-        VALUE *start = block_body_constants_ptr(block_body);
-        assert(block_body->constants_bytes % sizeof(VALUE *) == 0);
-        size_t len = block_body->constants_bytes / sizeof(VALUE *);
-        for (size_t i = 0; i < len; i++) {
-            rb_gc_mark(start[i]);
-        }
+        rb_gc_mark(body->as.compiled.constants);
     } else {
+        rb_gc_mark(body->as.intermediate.parse_context);
         rb_gc_mark(body->as.intermediate.source);
         vm_assembler_gc_mark(&body->as.intermediate.code);
     }
@@ -91,7 +96,7 @@ static size_t block_body_memsize(const void *ptr)
     if (!ptr) return 0;
     if (body->compiled) {
         block_body_t *block_body = block_body_ptr(body);
-        return sizeof(internal_block_body_t) + block_body->instructions_bytes + block_body->constants_bytes;
+        return sizeof(internal_block_body_t) + block_body->instructions_bytes;
     } else {
         return sizeof(internal_block_body_t) + vm_assembler_alloc_memsize(&body->as.intermediate.code);
     }
@@ -119,6 +124,17 @@ static VALUE block_body_allocate(VALUE klass)
     body->as.intermediate.root = false;
     body->as.intermediate.render_score = 0;
     return obj;
+}
+
+static VALUE block_body_initialize(VALUE self, VALUE parse_context)
+{
+    internal_block_body_t *body;
+    BlockBody_Get_Struct(self, body);
+
+    body->as.intermediate.parse_context = parse_context;
+    body->as.intermediate.root = context_init_document_body(parse_context);
+
+    return Qnil;
 }
 
 static int is_id(int c)
@@ -297,10 +313,6 @@ static VALUE block_body_parse(VALUE self, VALUE tokenizer_obj, VALUE parse_conte
     }
     vm_assembler_remove_leave(&body->as.intermediate.code); // to extend block
 
-    if (context_init_document_body(parse_context_obj)) {
-        body->as.intermediate.root = true;
-    }
-
     tag_markup_t unknown_tag = internal_block_body_parse(body, &parse_context);
     vm_assembler_add_leave(&body->as.intermediate.code);
 
@@ -308,24 +320,27 @@ static VALUE block_body_parse(VALUE self, VALUE tokenizer_obj, VALUE parse_conte
 }
 
 
-static VALUE block_body_freeze(VALUE self, VALUE parse_context)
+static VALUE block_body_freeze(VALUE self)
 {
     internal_block_body_t *body;
     BlockBody_Get_Struct(self, body);
 
-    ensure_intermediate_not_parsing(body);
+    if (body->compiled) return Qnil;
 
+    VALUE parse_context = body->as.intermediate.parse_context;
     VALUE document_body = context_get_document_body(parse_context);
 
     bool root = body->as.intermediate.root;
 
     c_buffer_t *buf;
     size_t offset;
-    document_body_write_block_body(document_body, body->as.intermediate.blank,
-                                   body->as.intermediate.render_score, &body->as.intermediate.code, &buf, &offset);
+    VALUE constants;
+    document_body_write_block_body(document_body, body->as.intermediate.blank, body->as.intermediate.render_score,
+                                   &body->as.intermediate.code, &buf, &offset, &constants);
     vm_assembler_free(&body->as.intermediate.code);
     body->as.compiled.buffer = buf;
     body->as.compiled.offset = offset;
+    body->as.compiled.constants = constants;
     body->as.compiled.document_body_obj = document_body;
     body->compiled = true;
 
@@ -336,29 +351,16 @@ static VALUE block_body_freeze(VALUE self, VALUE parse_context)
     return Qnil;
 }
 
-static void ensure_body_compiled(const internal_block_body_t *body)
-{
-    if (!body->compiled) {
-        rb_raise(rb_eRuntimeError, "Liquid::C::BlockBody has not been compiled");
-    }
-}
-
-static block_body_t *get_block_body(VALUE self)
-{
-    internal_block_body_t *body;
-    BlockBody_Get_Struct(self, body);
-    ensure_body_compiled(body);
-    return block_body_ptr(body);
-}
-
 static VALUE block_body_render_to_output_buffer(VALUE self, VALUE context, VALUE output)
 {
-    block_body_t *body = get_block_body(self);
-
     Check_Type(output, T_STRING);
     check_utf8_encoding(output, "output");
 
-    liquid_vm_render(body, context, output);
+    internal_block_body_t *internal_body;
+    BlockBody_Get_Struct(self, internal_body);
+    block_body_t *body = block_body_ptr(internal_body);
+
+    liquid_vm_render(body, RARRAY_PTR(internal_body->as.compiled.constants), context, output);
     return output;
 }
 
@@ -367,7 +369,6 @@ static VALUE block_body_blank_p(VALUE self)
     internal_block_body_t *internal_body;
     BlockBody_Get_Struct(self, internal_body);
     if (internal_body->compiled) {
-        ensure_body_compiled(internal_body);
         block_body_t *body = block_body_ptr(internal_body);
         return body->blank ? Qtrue : Qfalse;
     } else {
@@ -377,25 +378,28 @@ static VALUE block_body_blank_p(VALUE self)
 
 static VALUE block_body_remove_blank_strings(VALUE self)
 {
-    block_body_t *body = get_block_body(self);
+    internal_block_body_t *body;
+    BlockBody_Get_Struct(self, body);
 
-    if (!body->blank) {
+    ensure_intermediate_not_parsing(body);
+
+    if (!body->as.intermediate.blank) {
         rb_raise(rb_eRuntimeError, "remove_blank_strings only support being called on a blank block body");
     }
 
-    VALUE *const_ptr = block_body_constants_ptr(body);
-    uint8_t *ip = block_body_instructions_ptr(body);
+    VALUE *const_ptr = (VALUE *)body->as.intermediate.code.constants.data;
+    uint8_t *ip = body->as.intermediate.code.instructions.data;
 
     while (*ip != OP_LEAVE) {
         if (*ip == OP_WRITE_RAW) {
             if (ip[1]) { // if (size != 0)
                 ip[0] = OP_JUMP_FWD; // effectively a no-op
-                body->render_score--;
+                body->as.intermediate.render_score--;
             }
         } else if (*ip == OP_WRITE_RAW_W) {
             if (ip[1] || ip[2] || ip[3]) { // if (size != 0)
                 ip[0] = OP_JUMP_FWD_W; // effectively a no-op
-                body->render_score--;
+                body->as.intermediate.render_score--;
             }
         }
         liquid_vm_next_instruction((const uint8_t **)&ip, (const VALUE **)&const_ptr);
@@ -415,7 +419,9 @@ static void memoize_variable_placeholder()
 // Deprecated: avoid using this for the love of performance
 static VALUE block_body_nodelist(VALUE self)
 {
-    block_body_t *body = get_block_body(self);
+    internal_block_body_t *internal_body;
+    BlockBody_Get_Struct(self, internal_body);
+    block_body_t *body = block_body_ptr(internal_body);
 
     memoize_variable_placeholder();
 
@@ -424,7 +430,7 @@ static VALUE block_body_nodelist(VALUE self)
 
     VALUE nodelist = rb_ary_new_capa(body->render_score);
 
-    const size_t *const_ptr = block_body_constants_ptr(body);
+    const VALUE *const_ptr = block_body_constants_ptr(body, &internal_body->as.compiled.constants);
     const uint8_t *ip = block_body_instructions_ptr(body);
     while (true) {
         switch (*ip) {
@@ -545,8 +551,9 @@ void init_liquid_block()
     VALUE cLiquidCBlockBody = rb_define_class_under(mLiquidC, "BlockBody", rb_cObject);
     rb_define_alloc_func(cLiquidCBlockBody, block_body_allocate);
 
+    rb_define_method(cLiquidCBlockBody, "initialize", block_body_initialize, 1);
     rb_define_method(cLiquidCBlockBody, "parse", block_body_parse, 2);
-    rb_define_method(cLiquidCBlockBody, "freeze", block_body_freeze, 1);
+    rb_define_method(cLiquidCBlockBody, "freeze", block_body_freeze, 0);
     rb_define_method(cLiquidCBlockBody, "render_to_output_buffer", block_body_render_to_output_buffer, 2);
     rb_define_method(cLiquidCBlockBody, "remove_blank_strings", block_body_remove_blank_strings, 0);
     rb_define_method(cLiquidCBlockBody, "blank?", block_body_blank_p, 0);
