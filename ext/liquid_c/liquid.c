@@ -14,9 +14,11 @@
 ID id_evaluate;
 ID id_to_liquid;
 ID id_to_s;
+ID id_to_a;
 ID id_call;
 ID id_compile_evaluate;
 ID id_ivar_line_number;
+ID id_str_include;
 
 VALUE mLiquid, mLiquidC, cLiquidVariable, cLiquidTemplate, cLiquidBlockBody;
 VALUE cLiquidVariableLookup, cLiquidRangeLookup;
@@ -35,9 +37,11 @@ void Init_liquid_c(void)
     id_evaluate = rb_intern("evaluate");
     id_to_liquid = rb_intern("to_liquid");
     id_to_s = rb_intern("to_s");
+    id_to_a = rb_intern("to_a");
     id_call = rb_intern("call");
     id_compile_evaluate = rb_intern("compile_evaluate");
     id_ivar_line_number = rb_intern("@line_number");
+    id_str_include = rb_intern("include?");
 
     utf8_encoding = rb_utf8_encoding();
     utf8_encoding_index = rb_enc_to_index(utf8_encoding);
@@ -83,4 +87,3 @@ void Init_liquid_c(void)
     init_liquid_variable_lookup();
     init_liquid_vm();
 }
-

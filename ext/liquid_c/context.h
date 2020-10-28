@@ -25,7 +25,11 @@ inline static VALUE value_to_liquid_and_set_context(VALUE value, VALUE context_t
     if (klass == rb_cString || klass == rb_cArray || klass == rb_cHash)
         return value;
 
+    if (rb_funcall(rb_class_name(klass), id_str_include, 1, rb_str_new_cstr("ActiveRecord")) == Qtrue) {
+      value = rb_funcall(value, id_to_a, 0);
+    } else {
     value = rb_funcall(value, id_to_liquid, 0);
+    }
 
     if (rb_respond_to(value, id_set_context))
         rb_funcall(value, id_set_context, 1, context_to_set);
@@ -48,4 +52,3 @@ inline static VALUE materialize_proc(VALUE context, VALUE scope, VALUE key, VALU
 }
 
 #endif
-
