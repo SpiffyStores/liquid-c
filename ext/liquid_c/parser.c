@@ -230,6 +230,8 @@ void parse_and_compile_expression(parser_t *p, vm_assembler_t *code)
                 return;
             }
             // fallthrough
+            parse_and_compile_variable_lookup(p, code);
+            return;
         }
         case TOKEN_OPEN_SQUARE:
             parse_and_compile_variable_lookup(p, code);
@@ -270,4 +272,3 @@ void init_liquid_parser(void)
     empty_string = rb_utf8_str_new_literal("");
     rb_global_variable(&empty_string);
 }
-
