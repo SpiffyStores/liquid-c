@@ -8,11 +8,9 @@
 extern ID id_evaluate;
 extern ID id_to_liquid;
 extern ID id_to_s;
-extern ID id_to_a;
 extern ID id_call;
 extern ID id_compile_evaluate;
 extern ID id_ivar_line_number;
-extern ID id_str_include;
 
 extern VALUE mLiquid, mLiquidC, cLiquidVariable, cLiquidTemplate, cLiquidBlockBody;
 extern VALUE cLiquidVariableLookup, cLiquidRangeLookup;
