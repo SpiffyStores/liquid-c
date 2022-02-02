@@ -6,7 +6,8 @@ enum token_type {
     TOKEN_INVALID,
     TOKEN_RAW,
     TOKEN_TAG,
-    TOKEN_VARIABLE
+    TOKEN_VARIABLE,
+    TOKEN_BLANK_LIQUID_TAG_LINE
 };
 
 typedef struct token {
@@ -28,13 +29,16 @@ typedef struct tokenizer {
 
     // Temporary to test rollout of the fix for this bug
     bool bug_compatible_whitespace_trimming;
+
+    char *raw_tag_body;
+    unsigned int raw_tag_body_len;
 } tokenizer_t;
 
 extern VALUE cLiquidTokenizer;
 extern const rb_data_type_t tokenizer_data_type;
 #define Tokenizer_Get_Struct(obj, sval) TypedData_Get_Struct(obj, tokenizer_t, &tokenizer_data_type, sval)
 
-void init_liquid_tokenizer();
+void liquid_define_tokenizer(void);
 void tokenizer_next(tokenizer_t *tokenizer, token_t *token);
 
 void tokenizer_setup_for_liquid_tag(tokenizer_t *tokenizer, const char *cursor, const char *cursor_end, int line_number);

@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
-require 'liquid/c/version'
-require 'liquid'
-require 'liquid_c'
-require 'liquid/c/compile_ext'
+require "liquid/c/version"
+require "liquid"
+require "liquid_c"
+require "liquid/c/compile_ext"
 
 Liquid::C::BlockBody.class_eval do
   def render(context)
-    render_to_output_buffer(context, +'')
+    render_to_output_buffer(context, +"")
   end
 end
 
@@ -41,43 +41,67 @@ module Liquid
   end
 end
 
-Liquid::Tokenizer.class_eval do
-  def self.new(source, line_numbers = false, line_number: nil, for_liquid_tag: false)
-    source = source.to_s
-    if Liquid::C.enabled && source.bytesize <= Liquid::C::Tokenizer::MAX_SOURCE_BYTE_SIZE
-      source = source.encode(Encoding::UTF_8)
-      Liquid::C::Tokenizer.new(source, line_number || (line_numbers ? 1 : 0), for_liquid_tag)
-    else
-      super
-    end
-  end
-end
-
 Liquid::Raw.class_eval do
   alias_method :ruby_parse, :parse
+
+  def parse(tokenizer)
+    if parse_context.liquid_c_nodes_disabled?
+      ruby_parse(tokenizer)
+    else
+      c_parse(tokenizer)
+    end
+  end
 end
 
 Liquid::ParseContext.class_eval do
+  class << self
+    attr_accessor :liquid_c_nodes_disabled
+  end
+  self.liquid_c_nodes_disabled = false
+
   alias_method :ruby_new_block_body, :new_block_body
 
   def new_block_body
-    if disable_liquid_c_nodes
+    if liquid_c_nodes_disabled?
       ruby_new_block_body
     else
-      Liquid::C::BlockBody.new
+      Liquid::C::BlockBody.new(self)
     end
   end
 
-  private
+  alias_method :ruby_new_tokenizer, :new_tokenizer
+  def new_tokenizer(source, start_line_number: nil, for_liquid_tag: false)
+    unless liquid_c_nodes_disabled?
+      source = source.to_s.to_str
+      if source.bytesize <= Liquid::C::Tokenizer::MAX_SOURCE_BYTE_SIZE
+        source = source.encode(Encoding::UTF_8)
+        return Liquid::C::Tokenizer.new(source, start_line_number || 0, for_liquid_tag)
+      else
+        @liquid_c_nodes_disabled = true
+      end
+    end
 
-  def disable_liquid_c_nodes
+    ruby_new_tokenizer(source, start_line_number: start_line_number, for_liquid_tag: for_liquid_tag)
+  end
+
+  def parse_expression(markup)
+    if liquid_c_nodes_disabled?
+      Liquid::Expression.ruby_parse(markup)
+    else
+      Liquid::C::Expression.lax_parse(markup)
+    end
+  end
+
+  # @api private
+  def liquid_c_nodes_disabled?
     # Liquid::Profiler exposes the internal parse tree that we don't want to build when
     # parsing with liquid-c, so consider liquid-c to be disabled when using it.
     # Also, some templates are parsed before the profiler is running, on which case we
     # provide the `disable_liquid_c_nodes` option to enable the Ruby AST to be produced
     # so the profiler can use it on future runs.
-    @disable_liquid_c_nodes ||=
-      !Liquid::C.enabled || @template_options[:profile] || @template_options[:disable_liquid_c_nodes]
+    return @liquid_c_nodes_disabled if defined?(@liquid_c_nodes_disabled)
+    @liquid_c_nodes_disabled = !Liquid::C.enabled || @template_options[:profile] ||
+      @template_options[:disable_liquid_c_nodes] || self.class.liquid_c_nodes_disabled
   end
 end
 
@@ -86,16 +110,20 @@ module Liquid
     module DocumentClassPatch
       def parse(tokenizer, parse_context)
         if tokenizer.is_a?(Liquid::C::Tokenizer)
-          # Temporary to test rollout of the fix for this bug
           if parse_context[:bug_compatible_whitespace_trimming]
+            # Temporary to test rollout of the fix for this bug
             tokenizer.bug_compatible_whitespace_trimming!
           end
+
+          begin
+            parse_context.start_liquid_c_parsing
+            super
+          ensure
+            parse_context.cleanup_liquid_c_parsing
+          end
         else
-          # Liquid::Tokenizer.new may return a Liquid::Tokenizer if the source is too large
-          # to be supported, so indicate in the parse context that the liquid VM won't be used
-          parse_context.instance_variable_set(:@disable_liquid_c_nodes, true)
+          super
         end
-        super
       end
     end
     Liquid::Document.singleton_class.prepend(DocumentClassPatch)
@@ -140,6 +168,16 @@ Liquid::Variable.class_eval do
       parse_context.instance_variable_set(:@error_mode, mode)
     end
   end
+
+  alias_method :ruby_strict_parse, :strict_parse
+
+  def strict_parse(markup)
+    if parse_context.liquid_c_nodes_disabled?
+      ruby_strict_parse(markup)
+    else
+      c_strict_parse(markup)
+    end
+  end
 end
 
 Liquid::StrainerTemplate.class_eval do
@@ -164,21 +202,22 @@ Liquid::StrainerTemplate.class_eval do
   end
 end
 
+Liquid::C::Expression.class_eval do
+  class << self
+    def lax_parse(markup)
+      strict_parse(markup)
+    rescue Liquid::SyntaxError
+      Liquid::Expression.ruby_parse(markup)
+    end
+  end
+end
+
 Liquid::Expression.class_eval do
   class << self
     alias_method :ruby_parse, :parse
 
-    def parse(markup)
-      return nil unless markup
-
-      if Liquid::C.enabled
-        begin
-          return Liquid::C::Expression.strict_parse(markup)
-        rescue Liquid::SyntaxError
-          # no-op
-        end
-      end
-      ruby_parse(markup)
+    def c_parse(markup)
+      Liquid::C::Expression.lax_parse(markup)
     end
   end
 end
@@ -186,6 +225,7 @@ end
 Liquid::Context.class_eval do
   alias_method :ruby_evaluate, :evaluate
   alias_method :ruby_find_variable, :find_variable
+  alias_method :ruby_strict_variables=, :strict_variables=
 
   # This isn't entered often by Ruby (most calls stay in C via VariableLookup#evaluate)
   # so the wrapper method isn't costly.
@@ -218,11 +258,13 @@ module Liquid
         if value
           Liquid::Context.send(:alias_method, :evaluate, :c_evaluate)
           Liquid::Context.send(:alias_method, :find_variable, :c_find_variable_kwarg)
-          Liquid::Raw.send(:alias_method, :parse, :c_parse)
+          Liquid::Context.send(:alias_method, :strict_variables=, :c_strict_variables=)
+          Liquid::Expression.singleton_class.send(:alias_method, :parse, :c_parse)
         else
           Liquid::Context.send(:alias_method, :evaluate, :ruby_evaluate)
           Liquid::Context.send(:alias_method, :find_variable, :ruby_find_variable)
-          Liquid::Raw.send(:alias_method, :parse, :ruby_parse)
+          Liquid::Context.send(:alias_method, :strict_variables=, :ruby_strict_variables=)
+          Liquid::Expression.singleton_class.send(:alias_method, :parse, :ruby_parse)
         end
       end
     end

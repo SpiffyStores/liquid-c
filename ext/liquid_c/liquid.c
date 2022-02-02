@@ -6,10 +6,14 @@
 #include "raw.h"
 #include "resource_limits.h"
 #include "expression.h"
+#include "document_body.h"
 #include "block.h"
 #include "context.h"
+#include "parse_context.h"
 #include "variable_lookup.h"
+#include "vm_assembler_pool.h"
 #include "vm.h"
+#include "usage.h"
 
 ID id_evaluate;
 ID id_to_liquid;
@@ -30,7 +34,7 @@ __attribute__((noreturn)) void raise_non_utf8_encoding_error(VALUE string, const
     rb_raise(rb_eEncCompatError, "non-UTF8 encoded %s (%"PRIsVALUE") not supported", value_name, rb_obj_encoding(string));
 }
 
-void Init_liquid_c(void)
+RUBY_FUNC_EXPORTED void Init_liquid_c(void)
 {
     id_evaluate = rb_intern("evaluate");
     id_to_liquid = rb_intern("to_liquid");
@@ -72,14 +76,19 @@ void Init_liquid_c(void)
     cLiquidRangeLookup = rb_const_get(mLiquid, rb_intern("RangeLookup"));
     rb_global_variable(&cLiquidRangeLookup);
 
-    init_liquid_tokenizer();
-    init_liquid_parser();
-    init_liquid_raw();
-    init_liquid_resource_limits();
-    init_liquid_expression();
-    init_liquid_variable();
-    init_liquid_block();
-    init_liquid_context();
-    init_liquid_variable_lookup();
-    init_liquid_vm();
+    liquid_define_tokenizer();
+    liquid_define_parser();
+    liquid_define_raw();
+    liquid_define_resource_limits();
+    liquid_define_expression();
+    liquid_define_variable();
+    liquid_define_document_body();
+    liquid_define_block_body();
+    liquid_define_context();
+    liquid_define_parse_context();
+    liquid_define_variable_lookup();
+    liquid_define_vm_assembler_pool();
+    liquid_define_vm_assembler();
+    liquid_define_vm();
+    liquid_define_usage();
 }

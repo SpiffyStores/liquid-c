@@ -1,3 +1,4 @@
+#include <assert.h>
 #include "liquid.h"
 #include "tokenizer.h"
 #include "stringutil.h"
@@ -37,6 +38,8 @@ static VALUE tokenizer_allocate(VALUE klass)
     obj = TypedData_Make_Struct(klass, tokenizer_t, &tokenizer_data_type, tokenizer);
     tokenizer->source = Qnil;
     tokenizer->bug_compatible_whitespace_trimming = false;
+    tokenizer->raw_tag_body = NULL;
+    tokenizer->raw_tag_body_len = 0;
     return obj;
 }
 
@@ -82,28 +85,30 @@ void tokenizer_setup_for_liquid_tag(tokenizer_t *tokenizer, const char *cursor, 
 static void tokenizer_next_for_liquid_tag(tokenizer_t *tokenizer, token_t *token)
 {
     const char *end = tokenizer->cursor_end;
+    const char *start = tokenizer->cursor;
+    const char *start_trimmed = read_while(start, end, is_non_newline_space);
 
-    token->str_full = tokenizer->cursor;
-    token->str_trimmed = read_while(token->str_full, end, rb_isspace);
+    token->str_full = start;
+    token->str_trimmed = start_trimmed;
 
-    const char *start_next_line = read_while(token->str_trimmed, end, not_newline);
-    const char *end_trimmed = read_while_reverse(token->str_trimmed, start_next_line, rb_isspace);
-    token->len_trimmed = end_trimmed - token->str_trimmed;
+    const char *end_full = read_while(start_trimmed, end, not_newline);
+    if (end_full < end) {
+        tokenizer->cursor = end_full + 1;
+        if (tokenizer->line_number)
+            tokenizer->line_number++;
+    } else {
+        tokenizer->cursor = end_full;
+    }
 
-    const char *end_full = read_while(start_next_line, end, rb_isspace);
+    const char *end_trimmed = read_while_reverse(start_trimmed, end_full, rb_isspace);
+
+    token->len_trimmed = end_trimmed - start_trimmed;
     token->len_full = end_full - token->str_full;
 
     if (token->len_trimmed == 0) {
-        // reached end of tag without finding a token
-        token->type = TOKENIZER_TOKEN_NONE;
+        token->type = TOKEN_BLANK_LIQUID_TAG_LINE;
     } else {
         token->type = TOKEN_TAG;
-    }
-
-    tokenizer->cursor = end_full;
-
-    if (tokenizer->line_number) {
-        tokenizer->line_number += count_newlines(token->str_full, end_full);
     }
 }
 
@@ -187,8 +192,12 @@ found:
 
     if (token->type == TOKEN_VARIABLE || token->type == TOKEN_TAG) {
         token->str_trimmed += 2 + token->lstrip;
-        token->len_trimmed -= 2 + token->lstrip + 2 + token->rstrip;
+        token->len_trimmed -= 2 + token->lstrip + 2;
+        if (token->rstrip && token->len_trimmed)
+            token->len_trimmed--;
     }
+
+    assert(token->len_trimmed >= 0);
 
     tokenizer->cursor += token->len_full;
 
@@ -271,19 +280,19 @@ static VALUE tokenizer_bug_compatible_whitespace_trimming(VALUE self) {
     return Qnil;
 }
 
-void init_liquid_tokenizer()
+void liquid_define_tokenizer(void)
 {
     cLiquidTokenizer = rb_define_class_under(mLiquidC, "Tokenizer", rb_cObject);
     rb_global_variable(&cLiquidTokenizer);
 
     rb_define_alloc_func(cLiquidTokenizer, tokenizer_allocate);
     rb_define_method(cLiquidTokenizer, "initialize", tokenizer_initialize_method, 3);
-    rb_define_method(cLiquidTokenizer, "shift", tokenizer_shift_method, 0);
     rb_define_method(cLiquidTokenizer, "line_number", tokenizer_line_number_method, 0);
     rb_define_method(cLiquidTokenizer, "for_liquid_tag", tokenizer_for_liquid_tag_method, 0);
     rb_define_method(cLiquidTokenizer, "bug_compatible_whitespace_trimming!", tokenizer_bug_compatible_whitespace_trimming, 0);
 
     // For testing the internal token representation.
+    rb_define_private_method(cLiquidTokenizer, "shift", tokenizer_shift_method, 0);
     rb_define_private_method(cLiquidTokenizer, "shift_trimmed", tokenizer_shift_trimmed_method, 0);
 }
 
