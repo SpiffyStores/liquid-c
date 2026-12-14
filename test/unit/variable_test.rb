@@ -80,6 +80,9 @@ class VariableTest < Minitest::Test
     output = variable_strict_parse("name | filter1 : a , b : c , d : e").render!(context, render_opts)
     assert_equal('{ filter: :filter1, input: "Bob", args: [1, {"b"=>3, "d"=>5}] }', output)
 
+    output = variable_strict_parse("name | filter1: 1, 2, 3, 4, 5, 6, 7").render!(context, render_opts)
+    assert_equal('{ filter: :filter1, input: "Bob", args: [1, 2, 3, 4, 5, 6, 7] }', output)
+
     assert_raises(Liquid::SyntaxError) do
       variable_strict_parse("name | filter : a : b : c : d : e")
     end
@@ -157,7 +160,7 @@ class VariableTest < Minitest::Test
     end
     assert_equal(
       "VariableTest::StringConvertible#to_s returned a non-String convertible value of type Integer",
-      exc.message
+      exc.message,
     )
   end
 
@@ -252,6 +255,35 @@ class VariableTest < Minitest::Test
 
     output = variable_strict_parse("list[number]").render!(context)
     assert_equal("2", output)
+  end
+
+  def test_encoding_error_message_with_multi_byte_characters
+    # 2 byte character
+    exc = assert_raises(Liquid::SyntaxError) do
+      variable_strict_parse("\u00A0")
+    end
+    assert_equal(
+      "Liquid syntax error: Unexpected character \u00A0 in \"{{\u00a0}}\"",
+      exc.message,
+    )
+
+    # 3 byte character
+    exc = assert_raises(Liquid::SyntaxError) do
+      variable_strict_parse("\u3042")
+    end
+    assert_equal(
+      "Liquid syntax error: Unexpected character \u3042 in \"{{\u3042}}\"",
+      exc.message,
+    )
+
+    # 4 byte character
+    exc = assert_raises(Liquid::SyntaxError) do
+      variable_strict_parse("\u{1F600}")
+    end
+    assert_equal(
+      "Liquid syntax error: Unexpected character \u{1F600} in \"{{\u{1F600}}}\"",
+      exc.message,
+    )
   end
 
   private

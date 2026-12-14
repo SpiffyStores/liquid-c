@@ -13,15 +13,17 @@ end
 
 module Liquid
   BlockBody.class_eval do
-    def self.c_rescue_render_node(context, output, line_number, exc, blank_tag)
-      # There seems to be a MRI ruby bug with how the rb_rescue C function,
-      # where $! gets set for its rescue callback, but it doesn't stay set
-      # after a nested exception is raised and handled as is the case in
-      # Liquid::Context#internal_error. This isn't a problem for plain ruby code,
-      # so use a ruby rescue block to have setup $! properly.
-      raise(exc)
-    rescue => exc
-      rescue_render_node(context, output, line_number, exc, blank_tag)
+    class << self
+      def c_rescue_render_node(context, output, line_number, exc, blank_tag)
+        # There seems to be a MRI ruby bug with how the rb_rescue C function,
+        # where $! gets set for its rescue callback, but it doesn't stay set
+        # after a nested exception is raised and handled as is the case in
+        # Liquid::Context#internal_error. This isn't a problem for plain ruby code,
+        # so use a ruby rescue block to have setup $! properly.
+        raise(exc)
+      rescue => exc
+        rescue_render_node(context, output, line_number, exc, blank_tag)
+      end
     end
   end
 end
@@ -86,7 +88,7 @@ Liquid::ParseContext.class_eval do
 
   def parse_expression(markup)
     if liquid_c_nodes_disabled?
-      Liquid::Expression.ruby_parse(markup)
+      Liquid::Expression.parse(markup)
     else
       Liquid::C::Expression.lax_parse(markup)
     end
@@ -100,6 +102,7 @@ Liquid::ParseContext.class_eval do
     # provide the `disable_liquid_c_nodes` option to enable the Ruby AST to be produced
     # so the profiler can use it on future runs.
     return @liquid_c_nodes_disabled if defined?(@liquid_c_nodes_disabled)
+
     @liquid_c_nodes_disabled = !Liquid::C.enabled || @template_options[:profile] ||
       @template_options[:disable_liquid_c_nodes] || self.class.liquid_c_nodes_disabled
   end
@@ -207,22 +210,17 @@ Liquid::C::Expression.class_eval do
     def lax_parse(markup)
       strict_parse(markup)
     rescue Liquid::SyntaxError
-      Liquid::Expression.ruby_parse(markup)
+      Liquid::Expression.parse(markup)
     end
-  end
-end
 
-Liquid::Expression.class_eval do
-  class << self
-    alias_method :ruby_parse, :parse
-
-    def c_parse(markup)
-      Liquid::C::Expression.lax_parse(markup)
-    end
+    # Default to strict parsing, since Liquid::C::Expression.parse should only really
+    # be used with constant expressions.  Otherwise, prefer parse_context.parse_expression.
+    alias_method :parse, :strict_parse
   end
 end
 
 Liquid::Context.class_eval do
+  alias_method :ruby_parse_evaluate, :[]
   alias_method :ruby_evaluate, :evaluate
   alias_method :ruby_find_variable, :find_variable
   alias_method :ruby_strict_variables=, :strict_variables=
@@ -232,18 +230,24 @@ Liquid::Context.class_eval do
   def c_find_variable_kwarg(key, raise_on_not_found: true)
     c_find_variable(key, raise_on_not_found)
   end
+
+  def c_parse_evaluate(expression)
+    c_evaluate(Liquid::C::Expression.lax_parse(expression))
+  end
 end
 
 Liquid::ResourceLimits.class_eval do
-  def self.new(limits)
-    if Liquid::C.enabled
-      Liquid::C::ResourceLimits.new(
-        limits[:render_length_limit],
-        limits[:render_score_limit],
-        limits[:assign_score_limit]
-      )
-    else
-      super
+  class << self
+    def new(limits)
+      if Liquid::C.enabled
+        Liquid::C::ResourceLimits.new(
+          limits[:render_length_limit],
+          limits[:render_score_limit],
+          limits[:assign_score_limit],
+        )
+      else
+        super
+      end
     end
   end
 end
@@ -256,15 +260,15 @@ module Liquid
       def enabled=(value)
         @enabled = value
         if value
+          Liquid::Context.send(:alias_method, :[], :c_parse_evaluate)
           Liquid::Context.send(:alias_method, :evaluate, :c_evaluate)
           Liquid::Context.send(:alias_method, :find_variable, :c_find_variable_kwarg)
           Liquid::Context.send(:alias_method, :strict_variables=, :c_strict_variables=)
-          Liquid::Expression.singleton_class.send(:alias_method, :parse, :c_parse)
         else
+          Liquid::Context.send(:alias_method, :[], :ruby_parse_evaluate)
           Liquid::Context.send(:alias_method, :evaluate, :ruby_evaluate)
           Liquid::Context.send(:alias_method, :find_variable, :ruby_find_variable)
           Liquid::Context.send(:alias_method, :strict_variables=, :ruby_strict_variables=)
-          Liquid::Expression.singleton_class.send(:alias_method, :parse, :ruby_parse)
         end
       end
     end

@@ -2,7 +2,7 @@
 #include <assert.h>
 
 #include "liquid.h"
-#include "vm.h"
+#include "liquid_vm.h"
 #include "variable_lookup.h"
 #include "intutil.h"
 #include "document_body.h"
@@ -81,9 +81,10 @@ static void write_fixnum(VALUE output, VALUE fixnum)
     long capacity = rb_str_capacity(output);
 
     if (new_size > capacity) {
-        do {
-            capacity *= 2;
-        } while (new_size > capacity);
+        capacity *= 2;
+        if (new_size > capacity) {
+            capacity = new_size;
+        }
         rb_str_resize(output, capacity);
     }
     rb_str_set_len(output, new_size);
@@ -141,22 +142,24 @@ static inline void vm_stack_push(vm_t *vm, VALUE value)
     vm->stack.data_end = (uint8_t *)stack_ptr;
 }
 
-static inline VALUE vm_stack_pop(vm_t *vm)
-{
-    VALUE *stack_ptr = (VALUE *)vm->stack.data_end;
-    stack_ptr--;
-    assert((VALUE *)vm->stack.data <= stack_ptr);
-    vm->stack.data_end = (uint8_t *)stack_ptr;
-    return *stack_ptr;
-}
-
-static inline VALUE *vm_stack_pop_n_use_in_place(vm_t *vm, size_t n)
+static inline VALUE *vm_stack_peek_n(vm_t *vm, size_t n)
 {
     VALUE *stack_ptr = (VALUE *)vm->stack.data_end;
     stack_ptr -= n;
     assert((VALUE *)vm->stack.data <= stack_ptr);
+    return stack_ptr;
+}
+
+static inline VALUE *vm_stack_pop_n(vm_t *vm, size_t n)
+{
+    VALUE *stack_ptr = vm_stack_peek_n(vm, n);
     vm->stack.data_end = (uint8_t *)stack_ptr;
     return stack_ptr;
+}
+
+static inline VALUE vm_stack_pop(vm_t *vm)
+{
+    return *vm_stack_pop_n(vm, 1);
 }
 
 static inline void vm_stack_reserve_for_write(vm_t *vm, size_t num_values)
@@ -164,8 +167,15 @@ static inline void vm_stack_reserve_for_write(vm_t *vm, size_t num_values)
     c_buffer_reserve_for_write(&vm->stack, num_values * sizeof(VALUE));
 }
 
-static VALUE vm_invoke_filter(vm_t *vm, VALUE filter_name, int num_args, VALUE *args)
+static VALUE vm_invoke_filter(vm_t *vm, VALUE filter_name, size_t num_args)
 {
+    VALUE *popped_args = vm_stack_pop_n(vm, num_args);
+    /* We have to copy popped_args_ptr to the stack because the VM
+     * no longer holds onto these objects, so they have to exist on
+     * the stack to ensure they don't get garbage collected. */
+    VALUE *args = alloca(sizeof(VALUE *) * num_args);
+    memcpy(args, popped_args, sizeof(VALUE *) * num_args);
+
     bool not_invokable = rb_hash_lookup(vm->context.filter_methods, filter_name) != Qtrue;
     if (RB_UNLIKELY(not_invokable)) {
         if (vm->context.strict_filters) {
@@ -176,7 +186,7 @@ static VALUE vm_invoke_filter(vm_t *vm, VALUE filter_name, int num_args, VALUE *
     }
 
     vm->invoking_filter = true;
-    VALUE result = rb_funcallv(vm->context.strainer, RB_SYM2ID(filter_name), num_args, args);
+    VALUE result = rb_funcallv(vm->context.strainer, RB_SYM2ID(filter_name), (int)num_args, args);
     vm->invoking_filter = false;
     return rb_funcall(result, id_to_liquid, 0);
 }
@@ -313,8 +323,11 @@ static VALUE vm_render_until_error(VALUE uncast_args)
                 size_t hash_size = *ip++;
                 size_t num_keys_and_values = hash_size * 2;
                 VALUE hash = rb_hash_new();
-                VALUE *args_ptr = vm_stack_pop_n_use_in_place(vm, num_keys_and_values);
+
+                VALUE *args_ptr = vm_stack_peek_n(vm, num_keys_and_values);
                 hash_bulk_insert(num_keys_and_values, args_ptr, hash);
+                vm_stack_pop_n(vm, num_keys_and_values);
+
                 vm_stack_push(vm, hash);
                 break;
             }
@@ -322,13 +335,13 @@ static VALUE vm_render_until_error(VALUE uncast_args)
             case OP_BUILTIN_FILTER:
             {
                 VALUE filter_name;
-                uint8_t num_args;
+                unsigned long num_args;
 
                 if (ip[-1] == OP_FILTER) {
                     constant_index = (ip[0] << 8) | ip[1];
                     constant = constants[constant_index];
                     filter_name = RARRAY_AREF(constant, 0);
-                    num_args = RARRAY_AREF(constant, 1);
+                    num_args = FIX2ULONG(RARRAY_AREF(constant, 1));
                     ip += 2;
                 } else {
                     assert(ip[-1] == OP_BUILTIN_FILTER);
@@ -336,8 +349,7 @@ static VALUE vm_render_until_error(VALUE uncast_args)
                     num_args = *ip++; // includes input argument
                 }
 
-                VALUE *args_ptr = vm_stack_pop_n_use_in_place(vm, num_args);
-                VALUE result = vm_invoke_filter(vm, filter_name, num_args, args_ptr);
+                VALUE result = vm_invoke_filter(vm, filter_name, num_args);
                 vm_stack_push(vm, result);
                 break;
             }
@@ -424,24 +436,43 @@ static VALUE vm_render_until_error(VALUE uncast_args)
     }
 }
 
+typedef struct vm_evaluate_rescue_args {
+    vm_render_until_error_args_t *render_args;
+    size_t old_stack_byte_size;
+} vm_evaluate_rescue_args_t;
+
+static VALUE vm_evaluate_rescue(VALUE uncast_args, VALUE exception)
+{
+    vm_evaluate_rescue_args_t *args = (void *)uncast_args;
+    vm_render_until_error_args_t *render_args = args->render_args;
+    vm_t *vm = render_args->vm;
+
+    vm->stack.data_end = vm->stack.data + args->old_stack_byte_size;
+
+    rb_exc_raise(exception);
+    return Qnil;
+}
+
 // Evaluate instructions that avoid using rendering instructions and leave with the result on
 // the top of the stack
 VALUE liquid_vm_evaluate(VALUE context, vm_assembler_t *code)
 {
     vm_t *vm = vm_from_context(context);
     vm_stack_reserve_for_write(vm, code->max_stack_size);
-#ifndef NDEBUG
-    size_t old_stack_byte_size = c_buffer_size(&vm->stack);
-#endif
 
     vm_render_until_error_args_t args = {
         .vm = vm,
         .const_ptr = (const size_t *)code->constants.data,
         .ip = code->instructions.data
     };
-    vm_render_until_error((VALUE)&args);
+    vm_evaluate_rescue_args_t rescue_args = {
+        .render_args = &args,
+        .old_stack_byte_size = c_buffer_size(&vm->stack),
+    };
+    rb_rescue(vm_render_until_error, (VALUE)&args, vm_evaluate_rescue, (VALUE)&rescue_args);
+
     VALUE ret = vm_stack_pop(vm);
-    assert(old_stack_byte_size == c_buffer_size(&vm->stack));
+    assert(rescue_args.old_stack_byte_size == c_buffer_size(&vm->stack));
     return ret;
 }
 

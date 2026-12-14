@@ -2,7 +2,7 @@
 
 require "test_helper"
 
-class BlockTest < MiniTest::Test
+class BlockTest < Minitest::Test
   def test_no_allocation_of_trimmed_strings
     template = Liquid::Template.parse("{{ a -}}     {{- b }}")
     assert_equal(2, template.root.nodelist.size)
@@ -78,8 +78,8 @@ class BlockTest < MiniTest::Test
       0x0000: write_raw("raw")
       0x0005: render_variable_rescue(line_number: 2)
       0x0009: find_static_var("var")
-      0x000c: push_const(\"none\")
-      0x000f: push_const(\"allow_false\")
+      0x000c: push_const("none")
+      0x000f: push_const("allow_false")
       0x0012: push_true
       0x0013: hash_new(1)
       0x0015: builtin_filter(name: :default, num_args: 3)
@@ -97,6 +97,7 @@ class BlockTest < MiniTest::Test
       if exc == original_error
         raise(handler_error)
       end
+
       exc
     end
     template = Liquid::Template.parse("{% assign x = raise_error %}")
@@ -126,5 +127,12 @@ class BlockTest < MiniTest::Test
     ensure
       Liquid::Template.file_system = old_file_system
     end
+  end
+
+  def test_assign_filter_argument_exception
+    source = "{% assign v = 'IN' | truncate: 123, liquid_error %}{{ v | default: 'err swallowed' }}"
+    template = Liquid::Template.parse(source)
+    output = template.render({ "liquid_error" => -> { raise Liquid::Error, "var lookup error" } })
+    assert_equal("err swallowed", output)
   end
 end
